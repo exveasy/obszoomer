@@ -2,6 +2,11 @@ name: OBS Virtual Mic - Build Plugin DLL
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/Build-VirtualMic-Plugin.ps1'
+      - '.github/workflows/obs-virtual-mic-plugin.yml'
 
 permissions:
   contents: read
