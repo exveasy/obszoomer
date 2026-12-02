@@ -1,0 +1,55 @@
+name: OBS Virtual Mic - Safe Build Checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/obs-virtual-mic-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tests-without-driver:
+    name: Build and test audio engine (no driver install)
+    runs-on: windows-2022
+    timeout-minutes: 35
+
+    steps:
+      - name: Clone OBS Virtual Mic source
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git virtual-mic
+          if ($LASTEXITCODE -ne 0) { throw "Clone failed" }
+
+      - name: Configure tests (without driver, OBS SDK or installer)
+        shell: pwsh
+        run: |
+          cmake -S virtual-mic -B virtual-mic-build -G "Visual Studio 17 2022" -A x64 `
+            -DOBS_SDK_ONLY_TESTS=ON `
+            -DOBS_VIRTUAL_MIC_BUILD_DRIVER=OFF `
+            -DOBS_VIRTUAL_MIC_DRIVER_TEST_SIGN=OFF `
+            -DOBS_VIRTUAL_MIC_BUILD_INSTALLER=OFF `
+            -DOBS_VIRTUAL_MIC_ENABLE_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { throw "Configure failed" }
+
+      - name: Build audio engine and tests
+        shell: pwsh
+        run: |
+          cmake --build virtual-mic-build --config Release --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+
+      - name: Run unit tests
+        shell: pwsh
+        run: |
+          ctest --test-dir virtual-mic-build --build-config Release --output-on-failure --timeout 90
+          if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
+
+      - name: Upload CTest logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-virtual-mic-test-logs
+          path: virtual-mic-build/Testing/Temporary/
+          if-no-files-found: ignore
