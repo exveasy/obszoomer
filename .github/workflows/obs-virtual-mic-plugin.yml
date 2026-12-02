@@ -1,0 +1,24 @@
+name: OBS Virtual Mic - Build Plugin DLL
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-plugin:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build OBS Virtual Mic DLL (no driver)
+        shell: pwsh
+        run: .\\scripts\\Build-VirtualMic-Plugin.ps1
+      - name: Upload compiled DLL package
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-virtual-mic-plugin-only-Windows-x64
+          path: dist/obs-virtual-mic-plugin-only-Windows-x64.zip
+          if-no-files-found: error
