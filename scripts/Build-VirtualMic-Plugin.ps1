@@ -27,6 +27,19 @@ Get-ChildItem -Path $pluginDir -Recurse -File | Where-Object { $_.Extension -in 
     if ($new -ne $old) { [System.IO.File]::WriteAllText($_.FullName, $new, (New-Object System.Text.UTF8Encoding($false))) }
 }
 
+# Fix upstream StatusDock.cpp: PluginContext::connect() is [[nodiscard]].
+# The return value is intentionally unused because the dock refreshes connection status.
+# Patch only the temporary build checkout, not the upstream GitHub repository.
+$dockPath = Join-Path $pluginDir 'src\StatusDock.cpp'
+$dockCode = [System.IO.File]::ReadAllText($dockPath)
+$dockBefore = '        g_context->connect();'
+$dockAfter  = '        (void)g_context->connect();'
+if (-not $dockCode.Contains($dockBefore)) {
+    throw 'Upstream StatusDock.cpp changed; expected nodiscard call not found.'
+}
+$dockCode = $dockCode.Replace($dockBefore, $dockAfter)
+[System.IO.File]::WriteAllText($dockPath, $dockCode, (New-Object System.Text.UTF8Encoding($false)))
+
 # Configure the official OBS plugin template with an extra shared IPC target and original plugin sources.
 $cmakePath = Join-Path $template 'CMakeLists.txt'
 $cmake = [System.IO.File]::ReadAllText($cmakePath)
