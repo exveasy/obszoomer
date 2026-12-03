@@ -59,8 +59,35 @@ jobs:
           if ($built.Count -eq 0) { throw 'No .sys file produced' }
           Write-Host "Driver compilation succeeded. The result is UNSIGNED and MUST NOT be installed."
 
-      - name: No driver artifacts are published
-        if: always()
+      - name: Package unsigned driver for isolated VM review only
         shell: pwsh
         run: |
-          Write-Host "This workflow never installs, signs, or publishes kernel-mode driver binaries."
+          $sys = Get-ChildItem virtualmic-driver-build -File -Recurse -Filter obs-virtual-mic.sys |
+            Where-Object { $_.FullName -match '[\\/]Release[\\/]' } | Select-Object -First 1
+          if (-not $sys) { throw 'Release .sys not found' }
+          $inf = 'virtualmic/driver/inf/obs-virtual-mic.inf'
+          if (-not (Test-Path $inf)) { throw 'Driver INF not found' }
+          $package = 'dist/obs-virtual-mic-unsigned-driver-VM-ONLY'
+          New-Item -ItemType Directory -Force $package | Out-Null
+          Copy-Item $sys.FullName "$package/obs-virtual-mic.sys" -Force
+          Copy-Item $inf "$package/obs-virtual-mic.inf" -Force
+          @'
+          OBS VIRTUAL MIC - EXPERIMENTAL, UNSIGNED WINDOWS KERNEL DRIVER.
+          FOR CODE REVIEW AND ISOLATED TEST VMs ONLY.
+          This ZIP is NOT an installer, and does NOT include a Microsoft-signed catalog.
+          DO NOT install it on an everyday Windows computer or bypass Secure Boot.
+          The driver has only passed compilation. Audio endpoint discovery, IPC,
+          operational stability, and driver security have NOT been established.
+          A legitimate final release requires full validation and Microsoft signing.
+          Source: https://github.com/R1kkku/OBS-Virtual-Mic-Plugin
+          '@ | Set-Content "$package/READ-ME-FIRST.txt" -Encoding utf8
+          Get-FileHash "$package/obs-virtual-mic.sys" -Algorithm SHA256 |
+            Format-List | Out-String | Write-Host
+          Compress-Archive -Path "$package/*" -DestinationPath "dist/obs-virtual-mic-unsigned-driver-VM-ONLY.zip" -Force
+
+      - name: Upload unsigned driver for offline analysis (NOT INSTALLATION)
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-virtual-mic-unsigned-driver-VM-ONLY
+          path: dist/obs-virtual-mic-unsigned-driver-VM-ONLY.zip
+          if-no-files-found: error
