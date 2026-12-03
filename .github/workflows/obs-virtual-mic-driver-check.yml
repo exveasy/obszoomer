@@ -25,6 +25,23 @@ jobs:
           git clone --depth 1 https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git virtualmic
           if ($LASTEXITCODE -ne 0) { throw "Git clone failed" }
 
+      - name: Update upstream driver INF to Driver Store isolation (CI checkout only)
+        shell: pwsh
+        run: |
+          $inf = 'virtualmic/driver/inf/obs-virtual-mic.inf'
+          $source = [System.IO.File]::ReadAllText($inf)
+          $fromService = 'ServiceBinary  = %12%\obs-virtual-mic.sys'
+          $toService   = 'ServiceBinary  = %13%\obs-virtual-mic.sys'
+          $fromDest    = 'OBSVirtualMic_CopyFiles = 12'
+          $toDest      = 'OBSVirtualMic_CopyFiles = 13'
+          if (-not $source.Contains($fromService) -or -not $source.Contains($fromDest)) {
+            throw 'Unexpected upstream INF content; review changes before applying driver-store patch.'
+          }
+          $source = $source.Replace($fromService, $toService).Replace($fromDest, $toDest)
+          [System.IO.File]::WriteAllText(
+            $inf, $source, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host 'Driver INF updated to DIRID 13 and ServiceBinary %13% (temporary checkout only).'
+
       - name: Verify OBS plugin and kernel driver protocol consistency
         shell: pwsh
         run: |
