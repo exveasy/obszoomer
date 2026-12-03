@@ -17,6 +17,13 @@ function Run([string]$exe, [string[]]$arguments) {
 if (Test-Path $template) { Remove-Item -Path $template -Recurse -Force }
 Run 'git' @('clone', '--depth', '1', 'https://github.com/obsproject/obs-plugintemplate.git', $template)
 Run 'git' @('clone', '--depth', '1', 'https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git', $upstream)
+# Keep DLL and kernel driver on the SAME reviewed upstream source revision.
+$upstreamCommit = '2af9dbcc623fe33982085285a1518b8c25da3662'
+Run 'git' @('-C', $upstream, 'fetch', '--depth', '1', 'origin', $upstreamCommit)
+Run 'git' @('-C', $upstream, 'checkout', '--detach', $upstreamCommit)
+$actualCommit = (& git -C $upstream rev-parse HEAD).Trim()
+if ($actualCommit -ne $upstreamCommit) { throw "Unexpected OBS Virtual Mic source revision: $actualCommit" }
+Write-Host "Pinned OBS Virtual Mic source revision: $actualCommit"
 
 # Upstream uses include paths that differ from official OBS libobs development exports.
 # Patch only this temporary checkout; the original repository stays unchanged.
