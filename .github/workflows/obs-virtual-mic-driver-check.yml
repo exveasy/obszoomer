@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/obs-virtual-mic-driver-check.yml'
+      - 'scripts/Patch-VirtualMic-Driver.py'
+      - 'scripts/Audit-VirtualMic-Driver.py'
 
 permissions:
   contents: read
@@ -24,6 +26,18 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git virtualmic
           if ($LASTEXITCODE -ne 0) { throw "Git clone failed" }
+
+      - name: Patch temporary driver checkout to reject short audio memory mappings
+        shell: pwsh
+        run: |
+          python scripts/Patch-VirtualMic-Driver.py virtualmic
+          if ($LASTEXITCODE -ne 0) { throw 'MMF bounds hardening failed' }
+
+      - name: Audit kernel driver release-readiness blockers (informational, NOT approval)
+        shell: pwsh
+        run: |
+          python scripts/Audit-VirtualMic-Driver.py virtualmic
+          if ($LASTEXITCODE -ne 0) { throw 'Driver source audit could not complete' }
 
       - name: Update upstream driver INF to Driver Store isolation (CI checkout only)
         shell: pwsh
