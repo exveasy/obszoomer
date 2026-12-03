@@ -34,17 +34,36 @@ if "PVOID       mmfView = g_Ctx.MmfView;" in ipc or "resp->BufferFillPct = 0u;" 
 else:
     print("PASS: status IOCTL does not dereference a stale MMF pointer; BufferFillPct temporarily unavailable.")
 
-if "FILE_ANY_ACCESS" in headers:
-    flag("REVIEW", "IOCTL access bits", "Connect, disconnect and status IOCTLs specify FILE_ANY_ACCESS. Verify access checks and owner/session authorization.")
+if "METHOD_BUFFERED, FILE_ANY_ACCESS" in headers:
+    flag("BLOCKER", "IOCTL access bits", "State-changing IOCTLs still allow FILE_ANY_ACCESS; enforce a read/write access requirement.")
+elif "FILE_READ_ACCESS | FILE_WRITE_ACCESS" not in headers:
+    flag("BLOCKER", "IOCTL access bits", "Connect/disconnect IOCTLs do not require both read and write access.")
+else:
+    print("PASS: connect/disconnect have explicit read/write IOCTL access masks.")
 
 if "A;;GRGW;;;WD" in inf:
     flag("REVIEW", "INF Everyone permissions", "INF requests read/write to Everyone (WD). Review scope and least-privilege intent.")
 
-if "DriverObject->DriverUnload = ObsvmDriverUnloadImpl;" in driver:
-    flag("REVIEW", "AVStream unload chaining", "Driver overrides AVStream unload pointer. Review that original cleanup cannot be bypassed.")
+if ("g_PreviousAvStreamUnload = DriverObject->DriverUnload;" not in driver or
+    "g_PreviousAvStreamUnload(DriverObject);" not in driver):
+    flag("BLOCKER", "AVStream unload chaining", "Custom unload routine fails to preserve or invoke the original AVStream unload handler.")
+else:
+    print("PASS: original AVStream unload callback is chained.")
 
-if "IoGetRequestorSessionId(Irp, &sessionId)" in ipc and "sessionId = 0;" in ipc:
-    flag("REVIEW", "Session ID fallback", "On session lookup failure, connection falls back to session zero; consider failing closed.")
+if "if (!NT_SUCCESS(status)) sessionId = 0;" in ipc:
+    flag("BLOCKER", "Session ID fallback", "Unknown requestor session is silently treated as session zero.")
+elif 'CONNECT rejected: unknown requestor session' not in ipc:
+    flag("REVIEW", "Session ID failure policy", "Review behavior when requestor session lookup fails.")
+else:
+    print("PASS: missing requestor session no longer falls back to session zero.")
+
+# Remaining concurrency risks must be resolved by code review and runtime
+# verification before any production installation. These cannot be certified
+# by regex checks or a successful compiler run.
+if "KsPinAttemptProcessing(pin, FALSE);" in ipc:
+    flag("REVIEW", "Audio pin lifetime", "Worker thread uses a KS pin after releasing AudioPinLock. Confirm reference/lifetime synchronization against PinClose/Remove.")
+if "if (state != ObsvmStateDisconnected)" in ipc:
+    flag("REVIEW", "Connection state race", "Connection state is checked before MMF mapping without an atomic Connecting transition. Concurrent CONNECT IOCTLs need review.")
 
 print("")
 blockers = sum(s == "BLOCKER" for s, _, _ in findings)
