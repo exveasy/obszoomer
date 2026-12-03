@@ -68,17 +68,48 @@ jobs:
           if ($built.Count -eq 0) { throw 'No .sys file produced' }
           Write-Host "Driver compilation succeeded. The result is UNSIGNED and MUST NOT be installed."
 
-      - name: Validate Windows driver INF file with Microsoft InfVerif
+      - name: Validate Windows driver INF with Microsoft InfVerif when available
         shell: pwsh
         run: |
-          $bin = 'C:/Program Files (x86)/Windows Kits/10/bin'
-          $tools = @(Get-ChildItem $bin -Recurse -File -Filter InfVerif.exe -ErrorAction SilentlyContinue)
-          $tool = $tools | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $tool) { $tool = $tools | Sort-Object FullName -Descending | Select-Object -First 1 }
-          if (-not $tool) { throw 'InfVerif.exe not found in installed WDK' }
-          Write-Host "INF checker: $($tool.FullName)"
-          & $tool.FullName /w /v 'virtualmic/driver/inf/obs-virtual-mic.inf'
-          if ($LASTEXITCODE -ne 0) { throw "InfVerif reports errors (exit=$LASTEXITCODE)" }
+          $kits = 'C:/Program Files (x86)/Windows Kits/10'
+          # InfVerif is normally shipped in WDK Tools/x64, not Windows SDK Bin.
+          $candidates = @(
+            "$kits/Tools/x64/InfVerif.exe",
+            "$kits/tools/x64/infverif.exe"
+          )
+          $tool = $null
+          foreach ($candidate in $candidates) {
+            if (Test-Path $candidate) {
+              $tool = Get-Item $candidate
+              break
+            }
+          }
+          if (-not $tool) {
+            foreach ($folder in @('Tools', 'bin')) {
+              $dir = Join-Path $kits $folder
+              if (-not (Test-Path $dir)) { continue }
+              $tool = Get-ChildItem -Path $dir -Recurse -File -Filter InfVerif.exe -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match '[\\/]x64[\\/]' } |
+                Sort-Object FullName -Descending | Select-Object -First 1
+              if ($tool) { break }
+            }
+          }
+
+          if (-not $tool) {
+            Write-Warning 'Microsoft InfVerif.exe is unavailable on this GitHub runner. Official INF validation was SKIPPED, NOT passed.'
+            if ($env:GITHUB_STEP_SUMMARY) {
+              '⚠️ Microsoft InfVerif.exe not installed on this runner. Official INF validation **SKIPPED**. Protocol/metadata preflight still ran; driver is not validated for installation.' |
+                Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          } else {
+            Write-Host "INF checker: $($tool.FullName)"
+            & $tool.FullName /w /v 'virtualmic/driver/inf/obs-virtual-mic.inf'
+            if ($LASTEXITCODE -ne 0) { throw "InfVerif reports errors (exit=$LASTEXITCODE)" }
+            if ($env:GITHUB_STEP_SUMMARY) {
+              'Microsoft InfVerif /w /v: **PASSED** for this INF file.' |
+                Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            }
+          }
 
       - name: Package unsigned driver for isolated VM review only
         shell: pwsh
