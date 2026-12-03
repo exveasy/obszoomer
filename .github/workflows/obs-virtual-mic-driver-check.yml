@@ -10,6 +10,7 @@ on:
       - 'scripts/Audit-VirtualMic-Driver.py'
       - 'scripts/New-VirtualMic-AttestationCab.ps1'
       - 'scripts/Patch-VirtualMic-IOCTLs.py'
+      - 'scripts/Check-VirtualMic-Protocol.py'
 
 permissions:
   contents: read
@@ -184,9 +185,16 @@ jobs:
           New-Item -ItemType Directory -Force $package | Out-Null
           Copy-Item $sys.FullName "$package/obs-virtual-mic.sys" -Force
           Copy-Item $inf "$package/obs-virtual-mic.inf" -Force
-          $pdb = Get-ChildItem virtualmic-driver-build -File -Recurse -Filter obs-virtual-mic.pdb |
-            Where-Object { $_.FullName -match '[\\/]Release[\\/]' } | Select-Object -First 1
-          if (-not $pdb) { throw 'Release kernel debug symbols (obs-virtual-mic.pdb) not found; required for proper Microsoft attestation submission.' }
+          $pdbs = @(Get-ChildItem virtualmic-driver-build -File -Recurse -Filter '*.pdb')
+          Write-Host "PDB candidates: $($pdbs.Count)"
+          $pdbs | ForEach-Object { Write-Host "PDB: $($_.FullName)" }
+          $pdb = $pdbs |
+            Where-Object { $_.Name -ieq 'obs-virtual-mic.pdb' } |
+            Sort-Object @{ Expression={ if ($_.FullName -match '[\\/]Release[\\/]') {0} else {1} } } |
+            Select-Object -First 1
+          if (-not $pdb) {
+            throw 'Linked kernel debug symbols (obs-virtual-mic.pdb) not found. Check Release linker /DEBUG:FULL and PDB output.'
+          }
           Copy-Item $pdb.FullName "$package/obs-virtual-mic.pdb" -Force
           Write-Host "Staged kernel symbols: $($pdb.FullName)"
 
