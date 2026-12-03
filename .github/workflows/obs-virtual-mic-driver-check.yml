@@ -8,6 +8,7 @@ on:
       - '.github/workflows/obs-virtual-mic-driver-check.yml'
       - 'scripts/Patch-VirtualMic-Driver.py'
       - 'scripts/Audit-VirtualMic-Driver.py'
+      - 'scripts/New-VirtualMic-AttestationCab.ps1'
 
 permissions:
   contents: read
@@ -176,6 +177,11 @@ jobs:
           New-Item -ItemType Directory -Force $package | Out-Null
           Copy-Item $sys.FullName "$package/obs-virtual-mic.sys" -Force
           Copy-Item $inf "$package/obs-virtual-mic.inf" -Force
+          $pdb = Get-ChildItem virtualmic-driver-build -File -Recurse -Filter obs-virtual-mic.pdb |
+            Where-Object { $_.FullName -match '[\\/]Release[\\/]' } | Select-Object -First 1
+          if (-not $pdb) { throw 'Release kernel debug symbols (obs-virtual-mic.pdb) not found; required for proper Microsoft attestation submission.' }
+          Copy-Item $pdb.FullName "$package/obs-virtual-mic.pdb" -Force
+          Write-Host "Staged kernel symbols: $($pdb.FullName)"
 
       - name: Microsoft Inf2Cat - check signability and generate unsigned CAT
         shell: pwsh
@@ -201,6 +207,19 @@ jobs:
             'Microsoft Inf2Cat: **PASSED** for Windows 10 (2004+) and Windows 11 (24H2) x64. Unsigned .cat generated; **not ready to install**.' |
               Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           }
+
+      - name: Generate and verify unsigned Microsoft attestation CAB (NO SIGNING)
+        shell: pwsh
+        run: |
+          ./scripts/New-VirtualMic-AttestationCab.ps1 -DriverPackage dist/obs-virtual-mic-unsigned-driver-VM-ONLY -PdbFile dist/obs-virtual-mic-unsigned-driver-VM-ONLY/obs-virtual-mic.pdb
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { throw "Attestation CAB build failed: $LASTEXITCODE" }
+
+      - name: Upload UNSIGNED attestation CAB for authorized developer review ONLY
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-virtual-mic-attestation-UNSIGNED-NOT-FOR-INSTALL
+          path: dist/obs-virtual-mic-attestation/Disk1/obs-virtual-mic-attestation-UNSIGNED.cab
+          if-no-files-found: error
 
       - name: Archive unsigned driver for offline review ONLY
         shell: pwsh
