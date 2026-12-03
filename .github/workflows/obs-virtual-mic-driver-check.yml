@@ -16,11 +16,20 @@ jobs:
     timeout-minutes: 45
 
     steps:
+      - name: Checkout project scripts
+        uses: actions/checkout@v4
+
       - name: Check out original OBS Virtual Mic source
         shell: pwsh
         run: |
           git clone --depth 1 https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git virtualmic
           if ($LASTEXITCODE -ne 0) { throw "Git clone failed" }
+
+      - name: Verify OBS plugin and kernel driver protocol consistency
+        shell: pwsh
+        run: |
+          python scripts/Check-VirtualMic-Protocol.py virtualmic
+          if ($LASTEXITCODE -ne 0) { throw 'Protocol consistency check failed' }
 
       - name: Check Windows Driver Kit (WDK) availability
         shell: pwsh
@@ -58,6 +67,18 @@ jobs:
           $built = @(Get-ChildItem virtualmic-driver-build -File -Recurse -Filter obs-virtual-mic.sys)
           if ($built.Count -eq 0) { throw 'No .sys file produced' }
           Write-Host "Driver compilation succeeded. The result is UNSIGNED and MUST NOT be installed."
+
+      - name: Validate Windows driver INF file with Microsoft InfVerif
+        shell: pwsh
+        run: |
+          $bin = 'C:\\Program Files (x86)\\Windows Kits\\10\\bin'
+          $tools = @(Get-ChildItem $bin -Recurse -File -Filter InfVerif.exe -ErrorAction SilentlyContinue)
+          $tool = $tools | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $tool) { $tool = $tools | Sort-Object FullName -Descending | Select-Object -First 1 }
+          if (-not $tool) { throw 'InfVerif.exe not found in installed WDK' }
+          Write-Host "INF checker: $($tool.FullName)"
+          & $tool.FullName /w /v 'virtualmic/driver/inf/obs-virtual-mic.inf'
+          if ($LASTEXITCODE -ne 0) { throw "InfVerif reports errors (exit=$LASTEXITCODE)" }
 
       - name: Package unsigned driver for isolated VM review only
         shell: pwsh
