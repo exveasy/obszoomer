@@ -2,15 +2,16 @@
 # DOES NOT trust certificates, install/load drivers, set TESTSIGNING, disable
 # Secure Boot/HVCI, modify BCD, or touch an existing Windows audio endpoint.
 #
-# Important ordering: (1) embed-sign SYS, (2) regenerate CAT with Inf2Cat
-# using the modified SYS, (3) sign CAT. Signing SYS after CAT creation invalidates
-# catalog hashes, so merely signing the original CI-generated CAT is insufficient
-# for a kernel binary test-signing workflow with HVCI.
+# Default: catalog-only test signing (valid signing method for a non-boot-start
+# driver; the original .sys/.inf must be left UNMODIFIED after Inf2Cat).
+# Optional -EmbeddedSignature mode: embed-sign SYS, regenerate CAT with Inf2Cat,
+# then sign CAT. Do not mix an altered SYS with an older catalog.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)] [string]$DriverFolder,
     [string]$OutputFolder = "$env:USERPROFILE\Documents\OBS-VirtualMic-HostTest-Prepared",
-    [string]$Thumbprint = 'D7B9F6173670B6B8FAD97D371FDAFAA6165AFE4F'
+    [string]$Thumbprint = 'D7B9F6173670B6B8FAD97D371FDAFAA6165AFE4F',
+    [switch]$EmbeddedSignature
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -68,12 +69,18 @@ $cert = Get-Item -LiteralPath $certPath -ErrorAction Stop
 if (-not $cert.HasPrivateKey) { throw 'Code-signing certificate has no private key.' }
 if ($cert.NotAfter -le (Get-Date)) { throw 'Code-signing certificate expired.' }
 $signTool = Find-WdkTool -Name 'signtool.exe'
-$inf2cat = Find-WdkTool -Name 'Inf2Cat.exe'
-if (-not $signTool -or -not $inf2cat) {
-    Write-Host "SignTool: $signTool"
-    Write-Host "Inf2Cat: $inf2cat"
-    throw 'Windows SDK/WDK SignTool and Inf2Cat are both required. Install official Microsoft WDK/SDK tools before continuing.'
+if (-not $signTool) {
+    throw 'SignTool is required; install the official Microsoft Windows SDK signing tools.'
 }
+$inf2cat = $null
+if ($EmbeddedSignature) {
+    $inf2cat = Find-WdkTool -Name 'Inf2Cat.exe'
+    if (-not $inf2cat) {
+        throw 'EmbeddedSignature mode needs Inf2Cat (Microsoft WDK). Rerun WITHOUT -EmbeddedSignature to use catalog-only signing, which needs just SignTool.'
+    }
+}
+Write-Host "SignTool: $signTool"
+Write-Host "Signing mode: $(if ($EmbeddedSignature) { 'embedded SYS + regenerated CAT' } else { 'CATALOG ONLY - SYS remains untouched' })"
 
 $output = [System.IO.Path]::GetFullPath($OutputFolder)
 if ($output.TrimEnd('\') -ieq $source.TrimEnd('\')) {
@@ -88,36 +95,48 @@ Copy-Item -LiteralPath (Join-Path $source 'obs-virtual-mic.inf') -Destination (J
 if (Test-Path -LiteralPath (Join-Path $source 'obs-virtual-mic.pdb')) {
     Copy-Item -LiteralPath (Join-Path $source 'obs-virtual-mic.pdb') -Destination (Join-Path $output 'obs-virtual-mic.pdb')
 }
-# DO NOT copy old catalog: it was generated for the original unsigned SYS.
 $sys = Join-Path $output 'obs-virtual-mic.sys'
-Write-Host "1/3 Embed-signing a COPY of the kernel .sys ..."
-& $signTool sign /v /s My /sha1 $Thumbprint /fd SHA256 $sys
-if ($LASTEXITCODE -ne 0) { throw "SignTool SYS signing failed (exit $LASTEXITCODE)" }
-
-Write-Host "2/3 Regenerating catalog for the newly signed SYS ..."
-& $inf2cat "/driver:$output" '/os:10_GE_X64' /verbose
-if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed (exit $LASTEXITCODE); do not reuse old .cat" }
 $cat = Join-Path $output 'obs-virtual-mic.cat'
-if (-not (Test-Path -LiteralPath $cat -PathType Leaf)) {
-    throw 'Inf2Cat did not create obs-virtual-mic.cat.'
+if ($EmbeddedSignature) {
+    # Embedded signature changes SYS hash, requiring a newly generated catalog.
+    Write-Host "1/3 Embed-signing a COPY of kernel SYS ..."
+    & $signTool sign /v /s My /sha1 $Thumbprint /fd SHA256 $sys
+    if ($LASTEXITCODE -ne 0) { throw "SignTool SYS signing failed (exit $LASTEXITCODE)" }
+    Write-Host "2/3 Regenerating catalog for changed SYS ..."
+    & $inf2cat "/driver:$output" '/os:10_GE_X64' /verbose
+    if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed (exit $LASTEXITCODE)" }
+    if (-not (Test-Path -LiteralPath $cat -PathType Leaf)) { throw 'Inf2Cat did not create a CAT.' }
+} else {
+    # For non-boot-start drivers, Microsoft supports a catalog signature.
+    # Preserve the CI-produced SYS and INF bytes to keep original catalog hashes valid.
+    Copy-Item -LiteralPath (Join-Path $source 'obs-virtual-mic.cat') -Destination $cat
+    Write-Host "1/2 Copied original CI catalog; SYS/INF hashes left unchanged."
 }
-
-Write-Host "3/3 Test-signing regenerated catalog ..."
+Write-Host "Signing copied catalog with local test certificate ..."
 & $signTool sign /v /s My /sha1 $Thumbprint /fd SHA256 $cat
 if ($LASTEXITCODE -ne 0) { throw "SignTool CAT signing failed (exit $LASTEXITCODE)" }
-$sysSig = Get-AuthenticodeSignature -LiteralPath $sys
 $catSig = Get-AuthenticodeSignature -LiteralPath $cat
-if (-not $sysSig.SignerCertificate -or $sysSig.SignerCertificate.Thumbprint -ne $Thumbprint) {
-    throw 'Embedded SYS signature is missing or does not match local certificate.'
-}
 if (-not $catSig.SignerCertificate -or $catSig.SignerCertificate.Thumbprint -ne $Thumbprint) {
-    throw 'CAT signature is missing or does not match local certificate.'
+    throw 'CAT signature missing or signed with an unexpected certificate.'
+}
+if ($EmbeddedSignature) {
+    $sysSig = Get-AuthenticodeSignature -LiteralPath $sys
+    if (-not $sysSig.SignerCertificate -or $sysSig.SignerCertificate.Thumbprint -ne $Thumbprint) {
+        throw 'Expected embedded SYS signature missing.'
+    }
+}
+Write-Host "2/2 Inspecting catalog reference to SYS and INF (verification may report untrusted root):"
+foreach ($filename in @('obs-virtual-mic.sys','obs-virtual-mic.inf')) {
+    Write-Host "Catalog member check: $filename"
+    & $signTool verify /v /pa /c $cat (Join-Path $output $filename)
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warning "SignTool did not establish trusted verification for $filename (exit $LASTEXITCODE). Review its detailed diagnostic: an untrusted root is expected; a hash mismatch is NOT."
+    }
 }
 Write-Host ""
-Write-Host "Prepared a SELF-SIGNED test package: $output" -ForegroundColor Green
-Write-Host "SYS signer: $($sysSig.SignerCertificate.Subject); trust status: $($sysSig.Status)"
+Write-Host "Prepared a SELF-SIGNED CATALOG test package: $output" -ForegroundColor Green
 Write-Host "CAT signer: $($catSig.SignerCertificate.Subject); trust status: $($catSig.Status)"
-Write-Host "UnknownError/NotTrusted is expected until the test certificate is trusted on a dedicated test OS."
+Write-Host "UnknownError/NotTrusted is expected: this machine does not trust the self-signed certificate."
 Write-Host "SYS SHA256: $((Get-FileHash -LiteralPath $sys -Algorithm SHA256).Hash)"
 Write-Host "CAT SHA256: $((Get-FileHash -LiteralPath $cat -Algorithm SHA256).Hash)"
 Write-Warning 'This is NOT a Microsoft hardware-signed driver and is NOT ready for ordinary Windows 11 installation.'
