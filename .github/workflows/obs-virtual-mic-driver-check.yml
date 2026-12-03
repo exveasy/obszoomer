@@ -38,9 +38,22 @@ jobs:
             throw 'Unexpected upstream INF content; review changes before applying driver-store patch.'
           }
           $source = $source.Replace($fromService, $toService).Replace($fromDest, $toDest)
+
+          # DIRID 13 is supported starting with Windows 10 v1709 (build 16299).
+          # Restrict the manufacturer model match to that build and newer.
+          # The Manufacturer declaration and the matching Models section must
+          # carry the same TargetOSVersion decoration.
+          $oldMfg = '%Provider% = OBSVirtualMic_Models,NTAMD64'
+          $newMfg = '%Provider% = OBSVirtualMic_Models,NTamd64.10.0...16299'
+          $oldModels = '[OBSVirtualMic_Models.NTAMD64]'
+          $newModels = '[OBSVirtualMic_Models.NTamd64.10.0...16299]'
+          if (-not $source.Contains($oldMfg) -or -not $source.Contains($oldModels)) {
+            throw 'Unexpected upstream INF manufacturer/model section names.'
+          }
+          $source = $source.Replace($oldMfg, $newMfg).Replace($oldModels, $newModels)
           [System.IO.File]::WriteAllText(
             $inf, $source, (New-Object System.Text.UTF8Encoding($false)))
-          Write-Host 'Driver INF updated to DIRID 13 and ServiceBinary %13% (temporary checkout only).'
+          Write-Host 'INF now targets Windows 10 build 16299+ (NTamd64) using DIRID 13 (temporary checkout only).'
 
       - name: Verify OBS plugin and kernel driver protocol consistency
         shell: pwsh
