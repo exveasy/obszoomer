@@ -9,6 +9,7 @@ on:
       - 'scripts/Patch-VirtualMic-Driver.py'
       - 'scripts/Audit-VirtualMic-Driver.py'
       - 'scripts/New-VirtualMic-AttestationCab.ps1'
+      - 'scripts/Patch-VirtualMic-IOCTLs.py'
 
 permissions:
   contents: read
@@ -36,6 +37,12 @@ jobs:
           $actual = (git -C virtualmic rev-parse HEAD).Trim()
           if ($actual -ne $expected) { throw "Unexpected source revision: $actual" }
           Write-Host "Pinned OBS Virtual Mic upstream revision: $actual"
+
+      - name: Apply synchronized OBS DLL and driver IOCTL access protection
+        shell: pwsh
+        run: |
+          python scripts/Patch-VirtualMic-IOCTLs.py virtualmic
+          if ($LASTEXITCODE -ne 0) { throw 'IOCTL protocol hardening failed' }
 
       - name: Patch temporary driver checkout to reject short audio memory mappings
         shell: pwsh
