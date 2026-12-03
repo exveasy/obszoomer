@@ -121,6 +121,12 @@ ipc_path.write_text(ipc,encoding="utf-8")
 # Windows Driver Kit provides IoCreateDeviceSecure in Wdmsec.lib.
 cmake_path=project / "driver/CMakeLists.txt"
 cmake=cmake_path.read_text(encoding="utf-8")
+# Microsoft attestation CAB requires a matching kernel PDB for crash analysis.
+# Release optimizations stay enabled; the linker emits full debug symbols.
+debug_linker = 'target_link_options(obs-virtual-mic-driver PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)'
+if debug_linker not in cmake:
+    cmake += '\n# Preserve optimized Release binary, emit full PDB for driver crash analysis.\n'
+    cmake += debug_linker + '\n'
 link_marker='        WDK::Ntstrsafe  # RtlStringCchPrintfW (safe string formatting in kernel)'
 link_new=link_marker + '\n        "' + chr(36) + '{WDK_LIBRARY_DIR}/wdmsec.lib" # IoCreateDeviceSecure'
 if link_new not in cmake:
