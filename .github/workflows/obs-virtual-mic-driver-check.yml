@@ -1,0 +1,66 @@
+name: OBS Virtual Mic - Driver Compile Check (NO INSTALL)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/obs-virtual-mic-driver-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compile-driver:
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out original OBS Virtual Mic source
+        shell: pwsh
+        run: |
+          git clone --depth 1 https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git virtualmic
+          if ($LASTEXITCODE -ne 0) { throw "Git clone failed" }
+
+      - name: Check Windows Driver Kit (WDK) availability
+        shell: pwsh
+        run: |
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          if (-not (Test-Path $kits)) { throw "Windows Kits path not found: $kits" }
+          $kmHeaders = @(Get-ChildItem (Join-Path $kits 'Include') -Recurse -Filter ntddk.h -ErrorAction SilentlyContinue)
+          $kmLibs = @(Get-ChildItem (Join-Path $kits 'Lib') -Recurse -Filter ks.lib -ErrorAction SilentlyContinue)
+          Write-Host "ntddk.h files: $($kmHeaders.Count)"
+          Write-Host "ks.lib files: $($kmLibs.Count)"
+          if ($kmHeaders.Count -eq 0 -or $kmLibs.Count -eq 0) {
+            throw "WDK kernel headers/libs are unavailable on this runner. Install full WDK on a self-hosted builder."
+          }
+
+      - name: Configure driver without OBS SDK, tests, installer or signing
+        shell: pwsh
+        run: |
+          cmake -S virtualmic -B virtualmic-driver-build -G "Visual Studio 17 2022" -A x64 `
+            -DOBS_SDK_ONLY_TESTS=ON `
+            -DOBS_VIRTUAL_MIC_BUILD_DRIVER=ON `
+            -DOBS_VIRTUAL_MIC_DRIVER_TEST_SIGN=OFF `
+            -DOBS_VIRTUAL_MIC_BUILD_INSTALLER=OFF `
+            -DOBS_VIRTUAL_MIC_ENABLE_TESTS=OFF
+          if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
+          $cache = Get-Content virtualmic-driver-build/CMakeCache.txt -Raw
+          if ($cache -notmatch 'WDK_VERSION:' -or $cache -notmatch 'WDK_VERSION:[^\r\n]*=[^\r\n]*') {
+            throw 'CMake did not detect WDK'
+          }
+
+      - name: Compile driver (DO NOT INSTALL)
+        shell: pwsh
+        run: |
+          cmake --build virtualmic-driver-build --config Release --target obs-virtual-mic-driver --parallel 4
+          if ($LASTEXITCODE -ne 0) { throw "Driver compile failed" }
+          $built = @(Get-ChildItem virtualmic-driver-build -File -Recurse -Filter obs-virtual-mic.sys)
+          if ($built.Count -eq 0) { throw 'No .sys file produced' }
+          Write-Host "Driver compilation succeeded. The result is UNSIGNED and MUST NOT be installed."
+
+      - name: No driver artifacts are published
+        if: always()
+        shell: pwsh
+        run: |
+          Write-Host "This workflow never installs, signs, or publishes kernel-mode driver binaries."
