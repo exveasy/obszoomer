@@ -141,3 +141,68 @@ assert "IoCreateDeviceSecure(" in ipc
 assert "resp->BufferFillPct = 0u;" in ipc
 assert 'wdmsec.lib' in cmake
 print("Applied CI-only IPC control ACL and status-memory-lifetime fixes.")
+
+
+# Fail closed when requestor session cannot be determined. Do NOT fall back to
+# session 0 (which might bind to an unrelated service's named objects).
+old_session = """    status = IoGetRequestorSessionId(Irp, &sessionId);
+    if (!NT_SUCCESS(status)) sessionId = 0; /* fallback: session 0            */
+    g_Ctx.SessionId = sessionId;"""
+new_session = """    status = IoGetRequestorSessionId(Irp, &sessionId);
+    if (!NT_SUCCESS(status))
+    {
+        KdPrint(("[OBSVirtualMic] CONNECT rejected: unknown requestor session\\n"));
+        CompleteIoctlWithResponse(Irp, OBSVM_ERR_MMF_OPEN_FAILED,
+                                  OBSVM_PROTOCOL_VERSION, OBSVM_DRIVER_VERSION);
+        return status;
+    }
+    g_Ctx.SessionId = sessionId;"""
+ipc = ipc_path.read_text(encoding="utf-8")
+if old_session in ipc:
+    ipc=ipc.replace(old_session,new_session,1)
+elif new_session not in ipc:
+    raise SystemExit("ERROR: Unexpected requestor session handling in pinned upstream")
+ipc_path.write_text(ipc,encoding="utf-8")
+
+# Preserve the original AVStream unload routine instead of silently replacing
+# it and potentially skipping its cleanup. Call it after disposing our IPC
+# control device and symbolic link.
+driver_path=project / "driver/src/Driver.cpp"
+driver=driver_path.read_text(encoding="utf-8")
+before_decl = """static VOID ObsvmDriverUnloadImpl(_In_ PDRIVER_OBJECT DriverObject);"""
+after_decl = """static VOID ObsvmDriverUnloadImpl(_In_ PDRIVER_OBJECT DriverObject);
+static PDRIVER_UNLOAD g_PreviousAvStreamUnload = NULL;"""
+if before_decl in driver and "g_PreviousAvStreamUnload" not in driver:
+    driver=driver.replace(before_decl,after_decl,1)
+
+before_hook = """    DriverObject->DriverUnload = ObsvmDriverUnloadImpl;"""
+after_hook = """    g_PreviousAvStreamUnload = DriverObject->DriverUnload;
+    DriverObject->DriverUnload = ObsvmDriverUnloadImpl;"""
+if before_hook in driver and after_hook not in driver:
+    driver=driver.replace(before_hook,after_hook,1)
+
+before_unload = """    UNREFERENCED_PARAMETER(DriverObject);
+
+    KdPrint(("[OBSVirtualMic] DriverUnload\\n"));"""
+after_unload = """    KdPrint(("[OBSVirtualMic] DriverUnload\\n"));"""
+if before_unload in driver and after_unload not in driver:
+    driver=driver.replace(before_unload,after_unload,1)
+
+before_cleanup = """    ObsvmIpcDestroyDevice();
+
+    /* KS device teardown handled by AVStream via PnP Remove IRP.              */"""
+after_cleanup = """    ObsvmIpcDestroyDevice();
+
+    /* Chain to the AVStream unload handler registered by KsInitializeDriver. */
+    if (g_PreviousAvStreamUnload)
+    {
+        g_PreviousAvStreamUnload(DriverObject);
+    }"""
+if before_cleanup in driver:
+    driver=driver.replace(before_cleanup,after_cleanup,1)
+elif after_cleanup not in driver:
+    raise SystemExit("ERROR: Unexpected driver unload cleanup layout")
+if "g_PreviousAvStreamUnload = DriverObject->DriverUnload" not in driver:
+    raise SystemExit("ERROR: AVStream unload chaining could not be installed")
+driver_path.write_text(driver,encoding="utf-8")
+print("Patched AVStream unload chain and fail-closed session lookup (CI only).")
