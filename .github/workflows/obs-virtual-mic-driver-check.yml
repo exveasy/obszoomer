@@ -71,7 +71,7 @@ jobs:
       - name: Validate Windows driver INF file with Microsoft InfVerif
         shell: pwsh
         run: |
-          $bin = 'C:\\Program Files (x86)\\Windows Kits\\10\\bin'
+          $bin = 'C:/Program Files (x86)/Windows Kits/10/bin'
           $tools = @(Get-ChildItem $bin -Recurse -File -Filter InfVerif.exe -ErrorAction SilentlyContinue)
           $tool = $tools | Where-Object { $_.FullName -match '[\\/]x64[\\/]' } | Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $tool) { $tool = $tools | Sort-Object FullName -Descending | Select-Object -First 1 }
