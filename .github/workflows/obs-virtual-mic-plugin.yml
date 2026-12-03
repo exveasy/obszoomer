@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/Build-VirtualMic-Plugin.ps1'
+      - 'scripts/Patch-VirtualMic-IOCTLs.py'
       - '.github/workflows/obs-virtual-mic-plugin.yml'
 
 permissions:
