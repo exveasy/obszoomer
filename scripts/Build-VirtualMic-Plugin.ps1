@@ -24,6 +24,8 @@ Run 'git' @('-C', $upstream, 'checkout', '--detach', $upstreamCommit)
 $actualCommit = (& git -C $upstream rev-parse HEAD).Trim()
 if ($actualCommit -ne $upstreamCommit) { throw "Unexpected OBS Virtual Mic source revision: $actualCommit" }
 Write-Host "Pinned OBS Virtual Mic source revision: $actualCommit"
+# Must match the kernel driver build: BOTH sides need the same hardened IOCTL values.
+Run 'python' @((Join-Path $root 'scripts\Patch-VirtualMic-IOCTLs.py'), $upstream)
 
 # Upstream uses include paths that differ from official OBS libobs development exports.
 # Patch only this temporary checkout; the original repository stays unchanged.
