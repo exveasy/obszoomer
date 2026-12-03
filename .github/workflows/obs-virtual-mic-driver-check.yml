@@ -26,6 +26,15 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/R1kkku/OBS-Virtual-Mic-Plugin.git virtualmic
           if ($LASTEXITCODE -ne 0) { throw "Git clone failed" }
+          # Match the exact source revision used by the user-mode OBS DLL.
+          $expected = '2af9dbcc623fe33982085285a1518b8c25da3662'
+          git -C virtualmic fetch --depth 1 origin $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned revision fetch failed' }
+          git -C virtualmic checkout --detach $expected
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned revision checkout failed' }
+          $actual = (git -C virtualmic rev-parse HEAD).Trim()
+          if ($actual -ne $expected) { throw "Unexpected source revision: $actual" }
+          Write-Host "Pinned OBS Virtual Mic upstream revision: $actual"
 
       - name: Patch temporary driver checkout to reject short audio memory mappings
         shell: pwsh
