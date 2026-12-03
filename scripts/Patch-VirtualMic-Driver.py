@@ -39,3 +39,105 @@ else:
     print("Applied CI-only safety patch: verify mapped MMF size before dereferencing.")
 
 assert "if (viewSize < OBSVM_MMF_TOTAL_BYTES)" in path.read_text(encoding="utf-8")
+
+# Secure standalone named IPC control device: it is NOT the PnP device whose
+# registry security is set by the INF. Interactive users need read/write to
+# use OBS without running it elevated; only SYSTEM/admins get full control.
+ipc_path = project / "driver/src/Ipc.cpp"
+ipc = ipc_path.read_text(encoding="utf-8")
+if "#include <wdmsec.h>" not in ipc:
+    if ipc.count('#include <ntstrsafe.h>') != 1:
+        raise SystemExit("ERROR: Unexpected driver includes")
+    ipc = ipc.replace('#include <ntstrsafe.h>', '#include <wdmsec.h>\n#include <ntstrsafe.h>', 1)
+
+old_create = """    NTSTATUS status = IoCreateDevice(
+        DriverObject,
+        0,                              /* no device extension needed           */
+        &g_Ctx.IpcDeviceName,
+        FILE_DEVICE_UNKNOWN,
+        FILE_DEVICE_SECURE_OPEN,
+        FALSE,                          /* not exclusive                        */
+        &g_Ctx.IpcDevice);"""
+new_create = """    /* Explicit ACL for our separately named control device.
+     * SY/BA have full control; interactive users have read/write.
+     * Do not give the Everyone group broad IOCTL access.
+     * Use a private, driver-specific class GUID (not the MEDIA class GUID).
+     */
+    UNICODE_STRING sddl;
+    RtlInitUnicodeString(&sddl,
+        L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)");
+    static const GUID kIpcDeviceClassGuid =
+        {0x8cb2154b, 0x7f63, 0x498c, {0xa7, 0xc3, 0x3e, 0x7d, 0x32, 0x7d, 0x43, 0x8f}};
+
+    NTSTATUS status = IoCreateDeviceSecure(
+        DriverObject,
+        0,                              /* no device extension needed           */
+        &g_Ctx.IpcDeviceName,
+        FILE_DEVICE_UNKNOWN,
+        FILE_DEVICE_SECURE_OPEN,
+        FALSE,                          /* not exclusive                        */
+        &sddl,
+        &kIpcDeviceClassGuid,
+        &g_Ctx.IpcDevice);"""
+if old_create in ipc:
+    ipc=ipc.replace(old_create,new_create,1)
+elif new_create not in ipc:
+    raise SystemExit("ERROR: Named control device creation has changed upstream")
+
+# Driver status requests previously held a pointer to a mapped section
+# beyond the protecting spin lock, while another thread could unmap it.
+# The OBS dock uses its own user-mode buffer stat; keep the driver response
+# valid, but mark BufferFillPct as unavailable (zero) until a synchronized
+# snapshot mechanism is implemented. No kernel dereference is performed here.
+old_status = """    OBSVM_STATE state   = g_Ctx.State;
+    PVOID       mmfView = g_Ctx.MmfView;
+    KeReleaseSpinLock(&g_Ctx.StateLock, irql);"""
+new_status = """    OBSVM_STATE state   = g_Ctx.State;
+    KeReleaseSpinLock(&g_Ctx.StateLock, irql);"""
+if old_status in ipc:
+    ipc=ipc.replace(old_status,new_status,1)
+elif new_status not in ipc:
+    raise SystemExit("ERROR: GET_STATUS state snapshot changed upstream")
+
+old_fill = """    if (mmfView)
+    {
+        POBSVM_RING_CONTROL ctrl = OBSVM_CTRL(mmfView);
+        LONG wr = InterlockedCompareExchange(&ctrl->WritePos, 0, 0);
+        LONG rd = InterlockedCompareExchange(&ctrl->ReadPos,  0, 0);
+        ULONG used = (ULONG)(wr - rd);
+        resp->BufferFillPct = (used * 100u) / OBSVM_MMF_SLOT_COUNT;
+    }"""
+new_fill = """    /* BufferFillPct is currently unreported (zero); never dereference a
+     * potentially-unmapped section from the status handler. The OBS dock
+     * separately reads its own user-mode SharedMemoryManager counters. */
+    resp->BufferFillPct = 0u;"""
+if old_fill in ipc:
+    ipc=ipc.replace(old_fill,new_fill,1)
+elif new_fill not in ipc:
+    raise SystemExit("ERROR: GET_STATUS ring-buffer snapshot changed upstream")
+
+ipc_path.write_text(ipc,encoding="utf-8")
+
+# Windows Driver Kit provides IoCreateDeviceSecure in Wdmsec.lib.
+cmake_path=project / "driver/CMakeLists.txt"
+cmake=cmake_path.read_text(encoding="utf-8")
+link_marker='        WDK::Ntstrsafe  # RtlStringCchPrintfW (safe string formatting in kernel)'
+link_new=link_marker + '\n        "' + chr(36) + '{WDK_LIBRARY_DIR}/wdmsec.lib" # IoCreateDeviceSecure'
+if link_new not in cmake:
+    if cmake.count(link_marker)!=1:
+        raise SystemExit("ERROR: Unexpected WDK link setup")
+    cmake=cmake.replace(link_marker,link_new,1)
+    cmake_path.write_text(cmake,encoding="utf-8")
+
+# The INF should not grant broad access to everyone when no longer needed.
+# The ACL of the named IPC control device is set separately above.
+inf_path=project / "driver/inf/obs-virtual-mic.inf"
+inf=inf_path.read_text(encoding="utf-8")
+if '(A;;GRGW;;;WD)' in inf:
+    inf=inf.replace('(A;;GRGW;;;WD)','(A;;GRGW;;;IU)')
+    inf_path.write_text(inf,encoding="utf-8")
+
+assert "IoCreateDeviceSecure(" in ipc
+assert "resp->BufferFillPct = 0u;" in ipc
+assert 'wdmsec.lib' in cmake
+print("Applied CI-only IPC control ACL and status-memory-lifetime fixes.")
