@@ -24,11 +24,15 @@ if "if (viewSize < OBSVM_MMF_TOTAL_BYTES)" not in ipc:
 else:
     print("PASS: minimum mapped audio section length is checked.")
 
-if "IoCreateDevice(" in ipc and "IoCreateDeviceSecure(" not in ipc:
-    flag("BLOCKER", "Named control device ACL", "Standalone named IPC device uses IoCreateDevice without an explicit secure descriptor; INF PnP device ACL might not apply to this control device.")
+if "IoCreateDeviceSecure(" not in ipc or "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)" not in ipc:
+    flag("BLOCKER", "Named control device ACL", "Named IPC device must use IoCreateDeviceSecure with explicit interactive-users limited SDDL.")
+else:
+    print("PASS: named IPC device has an explicit IoCreateDeviceSecure ACL.")
 
-if "PVOID       mmfView = g_Ctx.MmfView;" in ipc and "if (mmfView)" in ipc:
-    flag("BLOCKER", "GET_STATUS lifetime", "Status IOCTL snapshots MMF pointer under a spinlock but dereferences it after releasing the lock; disconnect can unmap concurrently.")
+if "PVOID       mmfView = g_Ctx.MmfView;" in ipc or "resp->BufferFillPct = 0u;" not in ipc:
+    flag("BLOCKER", "GET_STATUS lifetime", "Status IOCTL must not read a mapped MMF pointer while disconnect can unmap it.")
+else:
+    print("PASS: status IOCTL does not dereference a stale MMF pointer; BufferFillPct temporarily unavailable.")
 
 if "FILE_ANY_ACCESS" in headers:
     flag("REVIEW", "IOCTL access bits", "Connect, disconnect and status IOCTLs specify FILE_ANY_ACCESS. Verify access checks and owner/session authorization.")
@@ -43,10 +47,13 @@ if "IoGetRequestorSessionId(Irp, &sessionId)" in ipc and "sessionId = 0;" in ipc
     flag("REVIEW", "Session ID fallback", "On session lookup failure, connection falls back to session zero; consider failing closed.")
 
 print("")
-if findings:
-    print("RELEASE READINESS: BLOCKED (static review outstanding)")
+blockers = sum(s == "BLOCKER" for s, _, _ in findings)
+if blockers:
+    print("STATIC SECURITY GATE: FAILED (unresolved blockers)")
+elif findings:
+    print("STATIC SECURITY GATE: PASSED; REVIEW ITEMS REMAIN; NOT RELEASE APPROVED")
 else:
-    print("STATIC CHECKLIST: no predefined findings (not a safety certification)")
+    print("STATIC SECURITY GATE: PASSED; NOT A DRIVER SECURITY CERTIFICATION")
 for sev, name, why in findings:
     print(f"{sev}: {name} - {why}")
 
@@ -72,5 +79,7 @@ if summary:
     with open(summary, "a", encoding="utf-8") as file:
         file.write("\n".join(lines) + "\n")
 
-# Exit 0: the audit intentionally emits a release-readiness report alongside
-# the independent build test. It does NOT indicate a secure or working driver.
+# Fail CI if any known critical static finding remains. A passing result still
+# does NOT indicate a secure, working or signed Windows kernel driver.
+if blockers:
+    sys.exit(1)
