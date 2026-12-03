@@ -41,6 +41,23 @@ for title, (kernel, user) in checks.items():
     if kernel != user:
         errors.append(title)
 
+# IOCTL Function and access rights must match exactly on both sides.
+# This catches a DLL built from an older revision while the kernel driver
+# applies new access masks.
+user_ioctl = (project / "shared/include/obs_virtual_mic/IpcConstants.h").read_text(encoding="utf-8")
+for func, name, access in [
+    ("0x800", "Connect", "(FILE_READ_ACCESS | FILE_WRITE_ACCESS)"),
+    ("0x801", "Disconnect", "(FILE_READ_ACCESS | FILE_WRITE_ACCESS)"),
+    ("0x802", "GetStatus", "FILE_READ_ACCESS"),
+]:
+    user_expr = f"kDeviceType, {func}, METHOD_BUFFERED, {access}"
+    kernel_expr = f"CTL_CODE(OBSVM_DEVICE_TYPE, {func}, METHOD_BUFFERED, {access})"
+    if user_expr not in user_ioctl or kernel_expr not in driver:
+        errors.append(f"{name} IOCTL access mismatch")
+        print(f"FAIL: {name} IOCTL access bits diverge")
+    else:
+        print(f"PASS: {name} IOCTL access mask matches")
+
 for required in [
     "CatalogFile = obs-virtual-mic.cat",
     "Root\\OBSVirtualMic",
